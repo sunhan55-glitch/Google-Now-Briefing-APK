@@ -63,19 +63,17 @@ export default function App() {
   const theme = getThemeConfig(hour);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const audioContextRef = useRef<AudioContext | null>(null);
-  const audioBufferRef = useRef<AudioBuffer | null>(null);
-  const audioSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const fetchPromiseRef = useRef<Promise<void> | null>(null);
 
   useEffect(() => {
     const fetchAudio = async () => {
       try {
         const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-        const prompt = `Read the following with a friendly, clear, and reassuring AI assistant tone in Korean. Read it naturally like a smart device briefing: "${theme.tts} 브리핑을 시작하겠습니다. 오늘은 구름이 조금 끼어있으며 최고 기온은 영상 8도, 최저 기온은 영하 4도입니다. 오전 9시쯤 비가 올 수 있으니 우산을 챙기시길 바랍니다. 오늘 기온은 어제보다 낮겠습니다. 편안한 시간 보내세요!"`;
+        const prompt = `Read the following with a friendly, clear, and reassuring AI assistant tone in Korean. Read the English greeting naturally: "${theme.title}. ${theme.tts} 오늘은 구름이 조금 끼어있으며 최고 기온은 영상 8도, 최저 기온은 영하 4도입니다. 오전 9시쯤 비가 올 수 있으니 우산을 챙기시길 바랍니다. 오늘 기온은 어제보다 낮겠습니다. 편안한 시간 보내세요!"`;
         
         const response = await ai.models.generateContent({
-          model: "gemini-3.1-flash-tts-preview",
+          model: "gemini-2.5-flash",
           contents: [{ parts: [{ text: prompt }] }],
           config: {
             responseModalities: ['AUDIO'],
@@ -88,51 +86,37 @@ export default function App() {
         });
 
         const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+        const mimeType = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.mimeType || 'audio/wav';
         
         if (base64Audio) {
-          const binaryString = atob(base64Audio);
-          const bytes = new Uint8Array(binaryString.length);
-          for (let i = 0; i < binaryString.length; i++) {
-            bytes[i] = binaryString.charCodeAt(i);
-          }
-          
-          const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
-          audioContextRef.current = audioCtx;
-          
-          const int16Array = new Int16Array(bytes.buffer);
-          const float32Array = new Float32Array(int16Array.length);
-          for (let i = 0; i < int16Array.length; i++) {
-            float32Array[i] = int16Array[i] / 32768.0;
-          }
-          
-          const audioBuffer = audioCtx.createBuffer(1, float32Array.length, 24000);
-          audioBuffer.getChannelData(0).set(float32Array);
-          
-          audioBufferRef.current = audioBuffer;
+          const src = `data:${mimeType};base64,${base64Audio}`;
+          const audio = new Audio(src);
+          audio.onended = () => setIsPlaying(false);
+          audioRef.current = audio;
         }
       } catch (err) {
-        console.error("Failed to pre-fetch audio", err);
+        console.error("Failed to pre-fetch Gemini audio", err);
       }
     };
 
     fetchPromiseRef.current = fetchAudio();
 
     return () => {
-      if (audioSourceRef.current) {
-        audioSourceRef.current.stop();
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current = null;
       }
-      if (audioContextRef.current) {
-        audioContextRef.current.close();
-      }
+      window.speechSynthesis.cancel();
     };
-  }, [theme.tts]);
+  }, [theme.tts, theme.title]);
 
   const handleAudioToggle = async () => {
     if (isPlaying) {
-      if (audioSourceRef.current) {
-        audioSourceRef.current.stop();
-        audioSourceRef.current.disconnect();
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
       }
+      window.speechSynthesis.cancel();
       setIsPlaying(false);
       return;
     }
@@ -143,29 +127,27 @@ export default function App() {
         await fetchPromiseRef.current;
       }
       
-      if (!audioBufferRef.current || !audioContextRef.current) {
-        throw new Error("Audio buffer not ready");
+      if (audioRef.current) {
+        await audioRef.current.play();
+        setIsPlaying(true);
+      } else {
+        // Fallback robust text-to-speech
+        const textToSpeak = `${theme.title}. ${theme.tts} 오늘은 구름이 조금 끼어있으며 최고 기온은 영상 8도, 최저 기온은 영하 4도입니다. 오전 9시쯤 비가 올 수 있으니 우산을 챙기시길 바랍니다. 오늘 기온은 어제보다 낮겠습니다. 편안한 시간 보내세요!`;
+        const utterance = new SpeechSynthesisUtterance(textToSpeak);
+        utterance.lang = 'ko-KR';
+        utterance.onend = () => setIsPlaying(false);
+        window.speechSynthesis.speak(utterance);
+        setIsPlaying(true);
       }
-
-      const audioCtx = audioContextRef.current;
-      if (audioCtx.state === 'suspended') {
-        await audioCtx.resume();
-      }
-
-      const source = audioCtx.createBufferSource();
-      source.buffer = audioBufferRef.current;
-      source.connect(audioCtx.destination);
-      
-      source.onended = () => {
-        setIsPlaying(false);
-      };
-
-      audioSourceRef.current = source;
-      source.start();
-      setIsPlaying(true);
     } catch (err) {
       console.error("Failed to play audio", err);
-      alert("Failed to play audio. Please try again.");
+      // Fallback robust text-to-speech if play fails
+      const textToSpeak = `${theme.title}. ${theme.tts} 오늘은 구름이 조금 끼어있으며 최고 기온은 영상 8도, 최저 기온은 영하 4도입니다. 오전 9시쯤 비가 올 수 있으니 우산을 챙기시길 바랍니다. 오늘 기온은 어제보다 낮겠습니다. 편안한 시간 보내세요!`;
+      const utterance = new SpeechSynthesisUtterance(textToSpeak);
+      utterance.lang = 'ko-KR';
+      utterance.onend = () => setIsPlaying(false);
+      window.speechSynthesis.speak(utterance);
+      setIsPlaying(true);
     } finally {
       setIsLoading(false);
     }
